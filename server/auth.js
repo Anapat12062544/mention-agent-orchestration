@@ -11,7 +11,7 @@ const hmac = s => crypto.createHmac('sha256', SECRET).update(s).digest('base64ur
 
 function verifyPassword(password, stored) {
   const [algo, salt, hash] = String(stored).split('$');
-  if (algo !== 'scrypt') return false;
+  if (algo !== 'scrypt' || !salt || !hash) return false;
   const got = crypto.scryptSync(String(password), salt, 64);
   const want = Buffer.from(hash, 'hex');
   return got.length === want.length && crypto.timingSafeEqual(got, want);
