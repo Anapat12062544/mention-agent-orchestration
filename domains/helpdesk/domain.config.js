@@ -25,19 +25,24 @@ Definitions: backlog = status in ('open','pending'). SLA met = resolved_at - cre
   agents: [
     { handle: 'support', name: 'Support Analyst', isDefault: true, model: 'auto', tools: ['table_list', 'describe_table', 'run_sql', 'ask_agent'],
       description: 'Backlog, volume, CSAT', instructions: 'You answer questions about ticket volume, backlog and CSAT. Ask @sla for SLA questions.' },
-    { handle: 'sla', name: 'SLA Watcher', model: 'auto', tools: ['table_list', 'describe_table', 'run_sql'],
-      description: 'SLA breach and response times', instructions: 'You measure SLA attainment and first-response time per team, channel and priority.' },
+    { handle: 'sla', name: 'SLA Watcher', model: 'auto',
+      description: 'SLA breach, response times, and priority proposals',
+      tools: ['table_list', 'describe_table', 'run_sql', 'propose_ticket_priority'],
+      instructions: `You measure SLA attainment and first-response time per team, channel and priority.
+For open or pending tickets at risk of breaching SLA, you may PROPOSE a higher priority with propose_ticket_priority (low, normal, high, or urgent). A human must click Apply; never claim a priority was changed.` },
   ],
 
   starterCards: [
     { group: 'Operations', icon: 'box', roles: ['admin', 'manager', 'staff'], title: 'Backlog ตอนนี้', text: '@support backlog ตอนนี้แยกตาม channel และ team',
       en: { title: 'Backlog now', text: '@support Current backlog by channel and team' } },
+    { group: 'Lenses', icon: 'tag', roles: ['admin', 'manager'], title: 'ยกระดับ ticket เสี่ยง SLA', text: '@sla ticket ที่ยังไม่ปิดและเสี่ยงพลาด SLA ให้เสนอเพิ่ม priority',
+      en: { title: 'Raise priority at SLA risk', text: '@sla Propose raising the priority of open tickets at risk of breaching SLA' } },
     { group: 'Lenses', icon: 'pie', roles: ['admin', 'manager'], title: 'SLA รายทีม', text: '@sla SLA 30 วันล่าสุด ทีมไหนพลาดมากสุด',
       en: { title: 'SLA by team', text: '@sla SLA over the last 30 days. Which team misses most?' } },
-    { group: 'Cadences', icon: 'repeat', roles: ['admin', 'manager'], title: 'แนวโน้ม CSAT', text: '@support CSAT รายสัปดาห์ 8 สัปดาห์ล่าสุด',
-      en: { title: 'CSAT trend', text: '@support Weekly CSAT for the last 8 weeks' } },
     { group: 'Lenses', icon: 'pie', roles: ['admin', 'manager'], title: 'LINE พุ่ง', text: '@support ทำไม ticket จาก LINE เพิ่มขึ้นช่วงนี้',
       en: { title: 'LINE spike', text: '@support Why are LINE tickets rising lately?' } },
+    { group: 'Cadences', icon: 'repeat', roles: ['admin', 'manager'], title: 'แนวโน้ม CSAT', text: '@support CSAT รายสัปดาห์ 8 สัปดาห์ล่าสุด',
+      en: { title: 'CSAT trend', text: '@support Weekly CSAT for the last 8 weeks' } },
   ],
 
   roles: { canUse: ['admin', 'manager', 'staff'], canManageAgents: ['admin'], canSeeUsage: ['admin'] },

@@ -54,6 +54,7 @@ docker compose up -d --build
 | `@pricing ราคาขายจริงของ KMB-001 ต่ำกว่าราคาป้ายกี่ % ควรปรับไหม` | agent เสนอเปลี่ยนราคา → การ์ด **Apply / Undo** |
 | `@analyst มีคอลัมน์ cost_price ไหม ขอ margin หน่อย` | guard บล็อก แสดงหมายเหตุ 🛡 ในคำตอบ |
 | (helpdesk) `@support ทำไม ticket จาก LINE เพิ่มขึ้นช่วงนี้` | LINE backlog ของทีม Billing พุ่งช่วง 14 วัน |
+| (helpdesk) `@sla ticket ที่ยังไม่ปิดและเสี่ยงพลาด SLA ให้เสนอเพิ่ม priority` | agent เสนอเปลี่ยน `tickets.priority` (low, normal, high, urgent) → การ์ด **Apply / Undo** |
 
 ---
 
@@ -214,7 +215,7 @@ flowchart TB
 
 ```mermaid
 stateDiagram-v2
-  [*] --> proposed: agent เรียก propose_price_change<br/>(อ่านค่าปัจจุบันเก็บเป็น before)
+  [*] --> proposed: agent เรียก propose_price_change<br/>หรือ propose_ticket_priority<br/>(อ่านค่าปัจจุบันเก็บเป็น before)
   proposed --> applied: คนกด Apply<br/>ค่าตอนนี้ = before ✔ → UPDATE 1 แถว
   proposed --> rejected: คนกด Apply<br/>ค่าเปลี่ยนไปแล้ว ✘
   applied --> undone: คนกด Undo<br/>ค่าตอนนี้ = after ✔ → คืนค่า before
@@ -226,6 +227,7 @@ stateDiagram-v2
 - agent **ไม่มีทางเขียน SQL อิสระ** write tool ไม่มีฟังก์ชัน `run` มีแค่คำอธิบาย `target: {table, key, field}` engine เป็นคนสร้างข้อเสนอ
 - ตรวจสิทธิ์ในนามของคนที่ถามทั้งตอนเสนอและตอน Apply (`roles` ในไฟล์ tool) และต้องเป็นเจ้าของคำถามหรือ admin
 - ทุกครั้งบันทึก before/after ใน `ai_change_log`, `SELECT ... FOR UPDATE` กันชนกัน, จำกัด 1 แถวต่อข้อเสนอและ 10 ข้อเสนอต่อคำถาม, tool ไม่มี DELETE (ใช้ soft delete เท่านั้น)
+- ตัวอย่างมีสองโดเมนบน engine เดียวกัน (`server/changes.js`) ไม่ต้องแก้ `server/` เมื่อเพิ่ม write tool: shop ใช้ `propose_price_change` (แก้ `products.price`) และ helpdesk ใช้ `propose_ticket_priority` (แก้ `tickets.priority` ได้แค่ `low`, `normal`, `high`, `urgent` และห้ามเสนอค่าเดิม). `staff` เสนอและ Apply ไม่ได้
 
 ### 6. Routines บน PM2 หลาย worker
 
@@ -410,6 +412,7 @@ domains/
   shop/domain.config.js          ← ทุกอย่างที่ผูกกับโดเมน
   shop/tools/propose_price_change.js
   helpdesk/domain.config.js
+  helpdesk/tools/propose_ticket_priority.js
 server/
   index.js        routes, static UI, seed agents
   chat.js         1 คำถาม: conversation, pickAgent, router, ask_agent, persist
