@@ -46,8 +46,8 @@ function fromOpenAI(model, u = {}) {
   return { ...row, cost_usd: cost(model, row) };
 }
 
-async function record(row) {
-  const { app } = require('./db');
+async function record(row, db) {
+  const app = db || require('./db').app;
   await app.query(
     `INSERT INTO ai_usage (user_id, conversation_id, agent_handle, purpose, provider, model,
        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens, cost_usd)

@@ -12,7 +12,7 @@ const { HttpError } = changes;
 let anthropic;
 const claude = () => (anthropic ||= new Anthropic());
 
-const listAgents = async () => (await app.query(
+const listAgents = async (db = app) => (await db.query(
   'SELECT * FROM ai_agents WHERE domain = $1 AND deleted_at IS NULL ORDER BY is_default DESC, handle', [config.id])).rows;
 
 function tagHints(tags) {
@@ -26,11 +26,12 @@ function tagHints(tags) {
   });
 }
 
-const chooseModel = (agent, text, record) => (agent.model !== 'auto'
+const chooseModel = (agent, text, record, deps) => (agent.model !== 'auto'
   ? Promise.resolve({ model: agent.model, reason: 'locked by agent settings', by: 'agent' })
-  : route(text, { record }));
+  : route(text, { record, deps: deps || {} }));
 
-async function answer({ user, conversationId, text, tags = [], source = 'chat', title, client }) {
+async function answer({ user, conversationId, text, tags = [], source = 'chat', title, client, db, deps }) {
+  const store = db || app;
   text = String(text || '').trim();
   if (!text || text.length > 4000) throw new HttpError(400, 'text is required (max 4000 chars)');
   const hints = tagHints(tags);
@@ -40,25 +41,25 @@ async function answer({ user, conversationId, text, tags = [], source = 'chat', 
 
   let conv;
   if (conversationId) {
-    conv = (await app.query('SELECT * FROM ai_conversations WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL',
+    conv = (await store.query('SELECT * FROM ai_conversations WHERE id = $1 AND user_id = $2 AND deleted_at IS NULL',
       [conversationId, user.id])).rows[0];
     if (!conv) throw new HttpError(404, 'conversation not found');
   } else {
-    conv = (await app.query('INSERT INTO ai_conversations (domain, user_id, title, source) VALUES ($1,$2,$3,$4) RETURNING *',
+    conv = (await store.query('INSERT INTO ai_conversations (domain, user_id, title, source) VALUES ($1,$2,$3,$4) RETURNING *',
       [config.id, user.id, title || text.slice(0, 80), source])).rows[0];
   }
-  const history = (await app.query(
+  const history = (await store.query(
     `SELECT role, content FROM (SELECT * FROM ai_messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 20) m ORDER BY id`,
     [conv.id])).rows;
 
-  const agents = await listAgents();
+  const agents = await listAgents(store);
   if (!agents.length) throw new HttpError(500, 'no agents configured');
   const { responder, others } = pickAgent(text, agents);
   const allowed = others.map(a => a.handle); // empty = any agent may be consulted
 
   const budget = newBudget();
   const shared = { queries: [], notes: [], proposals: [], delegations: [] };
-  const record = row => usage.record({ ...row, user_id: user.id, conversation_id: conv.id });
+  const record = row => usage.record({ ...row, user_id: user.id, conversation_id: conv.id }, store);
 
   const makeCtx = (agent, depth) => ({
     ...shared, config, isHiddenTable, agents, budget, user, depth, record,
@@ -70,7 +71,7 @@ async function answer({ user, conversationId, text, tags = [], source = 'chat', 
       if (target.handle === agent.handle) throw new Error('an agent cannot ask itself');
       if (depth + 1 > MAX_DEPTH) throw new Error('delegation depth limit reached');
       if (allowed.length && !allowed.includes(handle)) throw new Error(`only ${allowed.map(h => '@' + h).join(', ')} may be consulted for this question`);
-      const sel = await chooseModel(target, question, r => record({ ...r, agent_handle: handle }));
+      const sel = await chooseModel(target, question, r => record({ ...r, agent_handle: handle }), deps);
       const d = { from: agent.handle, to: handle, question: String(question).slice(0, 1000), model: usage.MODELS[sel.model] };
       shared.delegations.push(d);
       const ans = await runAgent({ agent: target, modelKey: sel.model, text: question, tagHints: hints, ctx: makeCtx(target, depth + 1) });
@@ -79,7 +80,7 @@ async function answer({ user, conversationId, text, tags = [], source = 'chat', 
     },
   });
 
-  const router = await chooseModel(responder, text, r => record({ ...r, agent_handle: responder.handle }));
+  const router = await chooseModel(responder, text, r => record({ ...r, agent_handle: responder.handle }), deps);
   let content;
   try {
     content = await runAgent({ agent: responder, modelKey: router.model, text, history, tagHints: hints, ctx: makeCtx(responder, 0) });
@@ -95,12 +96,12 @@ async function answer({ user, conversationId, text, tags = [], source = 'chat', 
     router: { ...router, model_id: usage.MODELS[router.model] },
     budget: { toolCallsLeft: Math.max(0, budget.toolCalls), sqlLeft: budget.sql, rowsLeft: budget.rows, ms: Date.now() - budget.started },
   };
-  await app.query('INSERT INTO ai_messages (conversation_id, role, content, meta) VALUES ($1, $2, $3, $4)',
+  await store.query('INSERT INTO ai_messages (conversation_id, role, content, meta) VALUES ($1, $2, $3, $4)',
     [conv.id, 'user', text, { tags }]);
-  const msg = (await app.query(
+  const msg = (await store.query(
     `INSERT INTO ai_messages (conversation_id, role, content, agent_handle, model, meta) VALUES ($1,'assistant',$2,$3,$4,$5) RETURNING *`,
     [conv.id, content || '(no answer)', responder.handle, usage.MODELS[router.model], meta])).rows[0];
-  await app.query('UPDATE ai_conversations SET updated_at = now() WHERE id = $1', [conv.id]);
+  await store.query('UPDATE ai_conversations SET updated_at = now() WHERE id = $1', [conv.id]);
   return { conversationId: conv.id, message: msg };
 }
 
