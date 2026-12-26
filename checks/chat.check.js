@@ -10,6 +10,7 @@ const { app, reader } = require('../server/db');
 const { config } = require('../server/config');
 const chat = require('../server/chat');
 const { MODELS } = require('../server/usage');
+const { countMessageTokens } = require('../server/tokens');
 
 const user = { id: 2, username: 'manager', display_name: 'Brand Manager', role: 'manager' };
 const usageTokens = { input_tokens: 10, output_tokens: 5 };
@@ -78,9 +79,9 @@ function memoryDb() {
       conversations.push(row);
       return { rows: [{ ...row }], rowCount: 1 };
     }
-    if (s === 'SELECT role, content FROM (SELECT * FROM ai_messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 20) m ORDER BY id') {
+    if (s === 'SELECT role, content FROM ai_messages WHERE conversation_id = $1 ORDER BY id') {
       const rows = messages.filter(m => m.conversation_id === params[0])
-        .sort((a, b) => b.id - a.id).slice(0, 20).sort((a, b) => a.id - b.id)
+        .sort((a, b) => a.id - b.id)
         .map(m => ({ role: m.role, content: m.content }));
       return { rows, rowCount: rows.length };
     }
@@ -144,7 +145,7 @@ function memoryDb() {
   try {
     const db = memoryDb();
     const conv = db.seedConversation({ id: 'conv-history' });
-    for (let i = 1; i <= 25; i++) {
+    for (let i = 1; i <= 24; i++) {
       db.seedMessage(conv.id, i % 2 ? 'user' : 'assistant', `hist-${i}`);
     }
 
@@ -173,15 +174,17 @@ function memoryDb() {
       user, conversationId: conv.id, text: question, client: claude, db, deps: { anthropic: router },
     });
 
-    // history: last 20 messages, oldest first, then the new question
+    // history under the default token budget is passed unchanged, then the new question
     const first = claude.calls[0];
-    assert.equal(first.messages.length, 21);
-    assert.deepEqual(first.messages.slice(0, 20).map(m => m.content), Array.from({ length: 20 }, (_, i) => `hist-${i + 6}`));
-    assert.equal(first.messages[0].role, 'assistant');
-    assert.equal(first.messages[19].role, 'user');
-    assert.equal(first.messages[20].role, 'user');
-    assert.equal(first.messages[20].content, question);
-    assert.ok(!first.messages.some(m => m.content === 'hist-1' || m.content === 'hist-5'));
+    assert.equal(first.messages.length, 25);
+    assert.deepEqual(first.messages.slice(0, 24).map(m => m.content), Array.from({ length: 24 }, (_, i) => `hist-${i + 1}`));
+    assert.equal(first.messages[0].role, 'user');
+    assert.equal(first.messages[23].role, 'assistant');
+    assert.equal(first.messages[24].role, 'user');
+    assert.equal(first.messages[24].content, question);
+    assert.equal(out.message.meta.context.keptMessages, 24);
+    assert.equal(out.message.meta.context.droppedMessages, 0);
+    assert.equal(out.message.meta.context.historyTokens, countMessageTokens(null, first.messages.slice(0, 24)));
 
     // pickAgent: first mentioned agent answers
     assert.equal(out.message.agent_handle, 'analyst');
@@ -205,17 +208,17 @@ function memoryDb() {
 
     // user + assistant messages persisted (history stays, two new rows)
     const stored = db.messages.filter(m => m.conversation_id === conv.id);
-    assert.equal(stored.length, 27);
-    assert.equal(stored[25].role, 'user');
-    assert.equal(stored[25].content, question);
-    assert.deepEqual(stored[25].meta, { tags: [] });
-    assert.equal(stored[26].role, 'assistant');
-    assert.equal(stored[26].content, 'ยอดตกเพราะงบโฆษณาถูกตัด');
-    assert.equal(stored[26].agent_handle, 'analyst');
-    assert.equal(stored[26].meta.router.model, 'opus');
-    assert.equal(stored[26].meta.delegations[0].to, 'ads');
+    assert.equal(stored.length, 26);
+    assert.equal(stored[24].role, 'user');
+    assert.equal(stored[24].content, question);
+    assert.deepEqual(stored[24].meta, { tags: [] });
+    assert.equal(stored[25].role, 'assistant');
+    assert.equal(stored[25].content, 'ยอดตกเพราะงบโฆษณาถูกตัด');
+    assert.equal(stored[25].agent_handle, 'analyst');
+    assert.equal(stored[25].meta.router.model, 'opus');
+    assert.equal(stored[25].meta.delegations[0].to, 'ads');
     assert.equal(out.conversationId, conv.id);
-    assert.equal(out.message.id, stored[26].id);
+    assert.equal(out.message.id, stored[25].id);
 
     // usage recording went through the injected store
     assert.ok(db.usageRows.length >= 4);
@@ -231,6 +234,8 @@ function memoryDb() {
     assert.equal(plainOut.message.agent_handle, 'analyst');
     assert.equal(plainOut.message.meta.router.model, 'haiku');
     assert.equal(plain.calls[0].messages.length, 1);
+    assert.equal(plain.calls[0].messages[0].role, 'user');
+    assert.deepEqual(plainOut.message.meta.context, { historyTokens: 0, keptMessages: 0, droppedMessages: 0 });
     const created = db.conversations.find(c => c.id === plainOut.conversationId);
     assert.ok(created);
     assert.equal(created.title, 'GMV เมื่อวานเท่าไหร่');
@@ -245,6 +250,42 @@ function memoryDb() {
     });
     assert.equal(adsOut.message.agent_handle, 'ads');
     assert.equal(ads.calls[0].model, MODELS.sonnet);
+
+    // over-budget history drops oldest turns and still sends the current question
+    const longConv = db.seedConversation({ id: 'conv-budget' });
+    const long = (label) => `${label} ${'token '.repeat(40)}`.trim();
+    db.seedMessage(longConv.id, 'user', long('old-q'));
+    db.seedMessage(longConv.id, 'assistant', long('old-a'));
+    db.seedMessage(longConv.id, 'user', long('new-q'));
+    db.seedMessage(longConv.id, 'assistant', long('new-a'));
+    const recentHistory = [
+      { role: 'user', content: long('new-q') },
+      { role: 'assistant', content: long('new-a') },
+    ];
+    const prevBudget = process.env.CONTEXT_HISTORY_TOKENS;
+    process.env.CONTEXT_HISTORY_TOKENS = String(countMessageTokens(null, recentHistory));
+    try {
+      const budgetClaude = fakeClaude([() => textReply('kept recent turn')]);
+      const budgetOut = await chat.answer({
+        user, conversationId: longConv.id, text: 'current budget question',
+        client: budgetClaude, db, deps: { anthropic: fakeRouter({ model: 'haiku', reason: 'one number' }) },
+      });
+      const sent = budgetClaude.calls[0].messages;
+      assert.equal(sent[0].role, 'user');
+      assert.equal(sent[0].content, long('new-q'));
+      assert.equal(sent[1].role, 'assistant');
+      assert.equal(sent[1].content, long('new-a'));
+      assert.equal(sent[2].role, 'user');
+      assert.equal(sent[2].content, 'current budget question');
+      assert.equal(sent.length, 3);
+      assert.ok(!sent.some(m => String(m.content).startsWith('old-')));
+      assert.equal(budgetOut.message.meta.context.keptMessages, 2);
+      assert.equal(budgetOut.message.meta.context.droppedMessages, 2);
+      assert.equal(budgetOut.message.meta.context.historyTokens, countMessageTokens(null, recentHistory));
+    } finally {
+      if (prevBudget == null) delete process.env.CONTEXT_HISTORY_TOKENS;
+      else process.env.CONTEXT_HISTORY_TOKENS = prevBudget;
+    }
 
     console.log('chat.check.js ok');
   } finally {

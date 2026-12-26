@@ -7,6 +7,7 @@ const { runAgent, pickAgent, newBudget, MAX_DEPTH } = require('./agent');
 const { route } = require('./router');
 const usage = require('./usage');
 const changes = require('./changes');
+const { fitHistory } = require('./context');
 const { HttpError } = changes;
 
 let anthropic;
@@ -48,9 +49,11 @@ async function answer({ user, conversationId, text, tags = [], source = 'chat', 
     conv = (await store.query('INSERT INTO ai_conversations (domain, user_id, title, source) VALUES ($1,$2,$3,$4) RETURNING *',
       [config.id, user.id, title || text.slice(0, 80), source])).rows[0];
   }
-  const history = (await store.query(
-    `SELECT role, content FROM (SELECT * FROM ai_messages WHERE conversation_id = $1 ORDER BY id DESC LIMIT 20) m ORDER BY id`,
+  const loaded = (await store.query(
+    `SELECT role, content FROM ai_messages WHERE conversation_id = $1 ORDER BY id`,
     [conv.id])).rows;
+  const fitted = fitHistory(loaded, { current: text });
+  const history = fitted.history;
 
   const agents = await listAgents(store);
   if (!agents.length) throw new HttpError(500, 'no agents configured');
@@ -95,6 +98,11 @@ async function answer({ user, conversationId, text, tags = [], source = 'chat', 
     ...shared, tags,
     router: { ...router, model_id: usage.MODELS[router.model] },
     budget: { toolCallsLeft: Math.max(0, budget.toolCalls), sqlLeft: budget.sql, rowsLeft: budget.rows, ms: Date.now() - budget.started },
+    context: {
+      historyTokens: fitted.historyTokens,
+      keptMessages: fitted.keptMessages,
+      droppedMessages: fitted.droppedMessages,
+    },
   };
   await store.query('INSERT INTO ai_messages (conversation_id, role, content, meta) VALUES ($1, $2, $3, $4)',
     [conv.id, 'user', text, { tags }]);
