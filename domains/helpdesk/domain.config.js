@@ -45,5 +45,10 @@ For open or pending tickets at risk of breaching SLA, you may PROPOSE a higher p
       en: { title: 'CSAT trend', text: '@support Weekly CSAT for the last 8 weeks' } },
   ],
 
+  // Optional keyword/pattern rules checked before the model router. First match wins.
+  routerRules: [
+    { name: 'csat-trend', keywords: ['CSAT'], model: 'sonnet', reason: 'csat comparison' },
+  ],
+
   roles: { canUse: ['admin', 'manager', 'staff'], canManageAgents: ['admin'], canSeeUsage: ['admin'] },
 };

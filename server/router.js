@@ -1,6 +1,8 @@
 // Model router: a small, fast model grades the question and picks haiku | sonnet | opus.
 // GPT (OPENAI_API_KEY) if set, else Claude Haiku. Any failure or >3s → sonnet.
+// Deterministic rules run first and skip the model call. ROUTER_MAX_TIER caps the chosen tier.
 const { MODELS, fromAnthropic, fromOpenAI } = require('./usage');
+const { matchRule, applyCeiling } = require('./router-rules');
 
 const ROUTER_PROMPT = `You route business-data questions to a model tier. Reply with JSON only:
 {"model":"haiku|sonnet|opus","reason":"<at most 12 words>"}
@@ -39,9 +41,13 @@ async function viaHaiku(text, client) {
   return { raw, usage: fromAnthropic(MODELS.haiku, res.usage), by: MODELS.haiku };
 }
 
-// deps lets checks inject fake clients.
-async function route(text, { record = async () => {}, deps = {} } = {}) {
+// deps lets checks inject fake clients. rules are domain-config keyword/pattern rules.
+async function route(text, { record = async () => {}, deps = {}, rules } = {}) {
   const started = Date.now();
+  const hit = matchRule(text, rules || deps.rules);
+  if (hit) {
+    return applyCeiling({ model: hit.model, reason: hit.reason, by: hit.name, ms: Date.now() - started });
+  }
   let timer;
   try {
     const call = process.env.OPENAI_API_KEY || deps.openai
@@ -52,9 +58,9 @@ async function route(text, { record = async () => {}, deps = {} } = {}) {
     await record({ ...out.usage, purpose: 'router' });
     const j = JSON.parse(/\{[\s\S]*\}/.exec(out.raw)[0]);
     if (!['haiku', 'sonnet', 'opus'].includes(j.model)) throw new Error(`bad model "${j.model}"`);
-    return { model: j.model, reason: String(j.reason || '').slice(0, 120), by: out.by, ms: Date.now() - started };
+    return applyCeiling({ model: j.model, reason: String(j.reason || '').slice(0, 120), by: out.by, ms: Date.now() - started });
   } catch (e) {
-    return { model: 'sonnet', reason: `fallback (${e.message.slice(0, 80)})`, by: 'fallback', ms: Date.now() - started };
+    return applyCeiling({ model: 'sonnet', reason: `fallback (${e.message.slice(0, 80)})`, by: 'fallback', ms: Date.now() - started });
   } finally {
     clearTimeout(timer);
   }

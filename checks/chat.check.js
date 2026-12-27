@@ -251,6 +251,18 @@ function memoryDb() {
     assert.equal(adsOut.message.agent_handle, 'ads');
     assert.equal(ads.calls[0].model, MODELS.sonnet);
 
+    // greeting rule skips the router model and records by/reason in meta.router
+    const greet = fakeClaude([() => textReply('สวัสดีครับ')]);
+    const greetRouter = fakeRouter(() => { throw new Error('router model should not be called'); });
+    const greetOut = await chat.answer({
+      user, text: 'สวัสดีครับ', client: greet, db, deps: { anthropic: greetRouter },
+    });
+    assert.equal(greetRouter.calls.length, 0);
+    assert.equal(greetOut.message.meta.router.model, 'haiku');
+    assert.equal(greetOut.message.meta.router.by, 'greeting');
+    assert.equal(greetOut.message.meta.router.reason, 'greeting or thanks');
+    assert.equal(greet.calls[0].model, MODELS.haiku);
+
     // over-budget history drops oldest turns and still sends the current question
     const longConv = db.seedConversation({ id: 'conv-budget' });
     const long = (label) => `${label} ${'token '.repeat(40)}`.trim();

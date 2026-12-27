@@ -29,7 +29,7 @@ function tagHints(tags) {
 
 const chooseModel = (agent, text, record, deps) => (agent.model !== 'auto'
   ? Promise.resolve({ model: agent.model, reason: 'locked by agent settings', by: 'agent' })
-  : route(text, { record, deps: deps || {} }));
+  : route(text, { record, deps: deps || {}, rules: config.routerRules }));
 
 async function answer({ user, conversationId, text, tags = [], source = 'chat', title, client, db, deps }) {
   const store = db || app;
@@ -113,4 +113,4 @@ async function answer({ user, conversationId, text, tags = [], source = 'chat', 
   return { conversationId: conv.id, message: msg };
 }
 
-module.exports = { answer, listAgents, tagHints };
+module.exports = { answer, listAgents, tagHints, chooseModel };

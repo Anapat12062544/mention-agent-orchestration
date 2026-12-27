@@ -188,6 +188,8 @@ flowchart LR
 ```
 
 - ถามตัวเลขเดียว → Haiku, เทียบหลายกลุ่ม → Sonnet, หาสาเหตุ/วิเคราะห์หลายขั้น → Opus
+- กฎตายตัว (ทักทาย, lookup สั้น, `routerRules` ในโดเมน, `ROUTER_RULES`) เลือกโมเดลได้โดยไม่เรียก router; `ROUTER_MAX_TIER` จำกัดเพดานของ agent ที่ตั้ง `auto`
+- agent ที่ล็อกโมเดลไว้ชนะกฎ, router และเพดาน; `meta.router.by` บอกว่าขั้นไหนเป็นคนเลือก
 - เหตุผลของ router แสดงมุมขวาของคำตอบ และสัดส่วนดูได้ที่หน้า AI usage
 - Sonnet/Opus เปิด server-side refusal fallback (beta) ไว้ ปิดได้ด้วย `CLAUDE_FALLBACKS=off`
 - system prompt ใส่ `cache_control` (prompt caching) เพราะเหมือนเดิมทุก turn ในลูป
@@ -362,7 +364,7 @@ npm install
 npm run check
 ```
 
-`checks/*.check.js` เป็น plain node ใช้ Claude/GPT client ปลอม ไม่ต้องมี key และไม่ต้องมี DB: SQL guard, plan guard, redaction, injection wrap, agent loop (งบหมด, ปฏิเสธ 3 ครั้ง, depth limit, write tool ตาม role, refusal), router fallback/timeout, ตารางเวลา routine
+`checks/*.check.js` เป็น plain node ใช้ Claude/GPT client ปลอม ไม่ต้องมี key และไม่ต้องมี DB: SQL guard, plan guard, redaction, injection wrap, agent loop (งบหมด, ปฏิเสธ 3 ครั้ง, depth limit, write tool ตาม role, refusal), router rules/ceiling/fallback/timeout, ตารางเวลา routine
 
 ```bash
 node checks/db.e2e.js
@@ -417,7 +419,7 @@ server/
   index.js        routes, static UI, seed agents
   chat.js         1 คำถาม: conversation, pickAgent, router, ask_agent, persist
   agent.js        Claude tool loop + budget + depth
-  router.js       GPT/Haiku → haiku|sonnet|opus
+  router.js       rules → GPT/Haiku → haiku|sonnet|opus (ROUTER_MAX_TIER caps auto)
   guard.js        SQL/plan guard, redaction, injection wrap, guard rules
   tools/          table_list, describe_table, run_sql, ask_agent
   changes.js      propose / apply / undo

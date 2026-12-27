@@ -80,5 +80,10 @@ You may PROPOSE price changes with propose_price_change. A human must click Appl
       en: { title: 'Running low', text: '@stock Which SKUs are out of stock or below reorder point, and how many days of cover are left?' } },
   ],
 
+  // Optional keyword/pattern rules checked before the model router. First match wins.
+  routerRules: [
+    { name: 'stock-lookup', keywords: ['ของหมด', 'reorder point'], model: 'haiku', reason: 'stock lookup' },
+  ],
+
   roles: { canUse: ['admin', 'manager'], canManageAgents: ['admin', 'manager'], canSeeUsage: ['admin'] },
 };
