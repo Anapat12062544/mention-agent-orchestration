@@ -3,7 +3,7 @@ const Anthropic = require('@anthropic-ai/sdk');
 const { app } = require('./db');
 const { config } = require('./config');
 const { isHiddenTable } = require('./config');
-const { runAgent, pickAgent, newBudget, MAX_DEPTH } = require('./agent');
+const { runAgent, pickAgent, newBudget, MAX_DEPTH, spawnSubagent } = require('./agent');
 const { route } = require('./router');
 const usage = require('./usage');
 const changes = require('./changes');
@@ -61,32 +61,41 @@ async function answer({ user, conversationId, text, tags = [], source = 'chat', 
   const allowed = others.map(a => a.handle); // empty = any agent may be consulted
 
   const budget = newBudget();
-  const shared = { queries: [], notes: [], proposals: [], delegations: [] };
+  const shared = { queries: [], notes: [], proposals: [], delegations: [], spawns: [] };
   const record = row => usage.record({ ...row, user_id: user.id, conversation_id: conv.id }, store);
 
-  const makeCtx = (agent, depth) => ({
-    ...shared, config, isHiddenTable, agents, budget, user, depth, record,
-    conversationId: conv.id, agentHandle: agent.handle, anthropic: client || claude(), propose: changes.propose,
-    async askAgent(handle, question) {
-      handle = String(handle || '').replace(/^@/, '').toLowerCase();
-      const target = agents.find(a => a.handle === handle);
-      if (!target) throw new Error(`unknown agent @${handle}. Available: ${agents.map(a => '@' + a.handle).join(', ')}`);
-      if (target.handle === agent.handle) throw new Error('an agent cannot ask itself');
-      if (depth + 1 > MAX_DEPTH) throw new Error('delegation depth limit reached');
-      if (allowed.length && !allowed.includes(handle)) throw new Error(`only ${allowed.map(h => '@' + h).join(', ')} may be consulted for this question`);
-      const sel = await chooseModel(target, question, r => record({ ...r, agent_handle: handle }), deps);
-      const d = { from: agent.handle, to: handle, question: String(question).slice(0, 1000), model: usage.MODELS[sel.model] };
-      shared.delegations.push(d);
-      const ans = await runAgent({ agent: target, modelKey: sel.model, text: question, tagHints: hints, ctx: makeCtx(target, depth + 1) });
-      d.answer = ans.slice(0, 3000);
-      return `<agent_answer from="@${handle}">\n${ans}\n</agent_answer>`;
-    },
-  });
+  const makeCtx = (agent, depth, modelKey) => {
+    const ctx = {
+      ...shared, config, isHiddenTable, agents, budget, user, depth, record, modelKey, tagHints: hints,
+      conversationId: conv.id, agentHandle: agent.handle, agent, anthropic: client || claude(), propose: changes.propose,
+      async askAgent(handle, question) {
+        handle = String(handle || '').replace(/^@/, '').toLowerCase();
+        const target = agents.find(a => a.handle === handle);
+        if (!target) throw new Error(`unknown agent @${handle}. Available: ${agents.map(a => '@' + a.handle).join(', ')}`);
+        if (target.handle === agent.handle) throw new Error('an agent cannot ask itself');
+        if (depth + 1 > MAX_DEPTH) throw new Error('delegation depth limit reached');
+        if (allowed.length && !allowed.includes(handle)) throw new Error(`only ${allowed.map(h => '@' + h).join(', ')} may be consulted for this question`);
+        const sel = await chooseModel(target, question, r => record({ ...r, agent_handle: handle }), deps);
+        const d = { from: agent.handle, to: handle, question: String(question).slice(0, 1000), model: usage.MODELS[sel.model] };
+        shared.delegations.push(d);
+        const ans = await runAgent({ agent: target, modelKey: sel.model, text: question, tagHints: hints, ctx: makeCtx(target, depth + 1, sel.model) });
+        d.answer = ans.slice(0, 3000);
+        return `<agent_answer from="@${handle}">\n${ans}\n</agent_answer>`;
+      },
+    };
+    ctx.spawnSubagent = input => spawnSubagent(input, ctx);
+    ctx.cloneForChild = (childAgent, childDepth, childModel, task) => {
+      const child = makeCtx(childAgent, childDepth, childModel);
+      child.subagentTask = task;
+      return child;
+    };
+    return ctx;
+  };
 
   const router = await chooseModel(responder, text, r => record({ ...r, agent_handle: responder.handle }), deps);
   let content;
   try {
-    content = await runAgent({ agent: responder, modelKey: router.model, text, history, tagHints: hints, ctx: makeCtx(responder, 0) });
+    content = await runAgent({ agent: responder, modelKey: router.model, text, history, tagHints: hints, ctx: makeCtx(responder, 0, router.model) });
   } catch (e) {
     if (e instanceof Anthropic.AuthenticationError) throw new HttpError(503, 'ANTHROPIC_API_KEY ไม่ถูกต้อง');
     if (e instanceof Anthropic.RateLimitError) throw new HttpError(429, 'Claude API rate limit — ลองใหม่อีกครั้ง');
